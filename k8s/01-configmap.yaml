@@ -17,6 +17,8 @@ data:
   DYNAMODB_TABLE_NAME: AuditoriaEstacionamento
   RABBITMQ_QUEUE_NAME: ocr-processamento-fila
   REDIS_URL: redis:6379
+  OCR_SERVICE_URL: http://worker:8090
+  OCR_HTTP_PORT: "8090"
   # Tarifa: tolerância grátis, 1ª hora e cada hora (ou fração) a mais.
   PARKING_TOLERANCE_MINUTES: "15"
   FIXED_PARKING_RATE: "10.00"

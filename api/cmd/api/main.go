@@ -46,6 +46,7 @@ func main() {
 			fx.Annotate(repository.NewS3BlobStorage, fx.As(new(repository.BlobStorage))),
 			fx.Annotate(repository.NewRabbitMQEventPublisher, fx.As(new(repository.EventPublisher))),
 			fx.Annotate(repository.NewDynamoDBAuditLogger, fx.As(new(repository.AuditLogger))),
+			fx.Annotate(repository.NewHTTPPlateRecognizer, fx.As(new(repository.PlateRecognizer))),
 
 			// 5. Service (defined in internal/service)
 			service.NewParkingService,
@@ -55,6 +56,9 @@ func main() {
 			handler.NewServeMux,
 		),
 		fx.Invoke(
+			func(svc *service.ParkingService, recognizer repository.PlateRecognizer) {
+				svc.SetPlateRecognizer(recognizer)
+			},
 			RegisterLifecycle,
 		),
 	).Run()

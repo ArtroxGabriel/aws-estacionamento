@@ -157,6 +157,7 @@ services:
       RABBITMQ_QUEUE_NAME: ocr-processamento-fila
       DATABASE_URL: postgres://app_user:app_password@postgres:5432/estacionamento?sslmode=disable
       REDIS_URL: redis:6379
+      OCR_SERVICE_URL: http://worker:8090
       # Tarifa: tolerância grátis, 1ª hora e cada hora (ou fração) a mais.
       PARKING_TOLERANCE_MINUTES: 15
       FIXED_PARKING_RATE: 10.00
@@ -215,6 +216,7 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       RABBITMQ_QUEUE_NAME: ocr-processamento-fila
       DATABASE_URL: postgresql://app_user:app_password@postgres:5432/estacionamento
+      OCR_HTTP_PORT: 8090
     depends_on:
       postgres:
         condition: service_healthy

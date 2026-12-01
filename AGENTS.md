@@ -47,10 +47,11 @@ Status de uma sessão: `PARKED` (no pátio, não pago) → `PAID` (no pátio, pa
     Opcional: PATCH /sessions/{id} (placa digitada, "MANUAL", auditoria "PLATE_CORRECTION")
 
 [Cancela de saída: /cancela-saida]
-    ├── POST /barrier/exit/plate {"plate"}: só placa READ/MANUAL de carro no pátio, sem OCR na hora
+    ├── POST /barrier/exit/photo (com foto): API consulta o endpoint interno do worker (POST /ocr em :8090) para ler a placa e valida a sessão; se ilegível → 422 (plate_unreadable) e a tela abre o campo do ticket
+    ├── POST /barrier/exit/plate {"plate"}: só placa READ/MANUAL de carro no pátio
     ├── POST /barrier/exit/ticket {"ticket_id"}: funciona com qualquer plate_status
     ├── PAID → "EXITED", exited_at, INCR spots:available, auditoria "EXIT_BARRIER_OPENED" (method plate|ticket)
-    └── Recusas com code: payment_pending (409), already_exited (409), plate_not_found / session_not_found (404)
+    └── Recusas com code: payment_pending (409), already_exited (409), plate_unreadable (422), plate_not_found / session_not_found (404)
 
 [Foto de entrada] ──> GET /sessions/{id}/photo
 [Exclusão] ──> DELETE /sessions/{id} (apaga sessão e foto; INCR se PARKED ou PAID; auditoria "SESSION_DELETE")
@@ -121,7 +122,7 @@ Endpoint vazio = AWS real. `AWS_ENDPOINT_URL`, `SQS_QUEUE_URL`, `OCR_ENGINE` e `
 
 - **O ticket identifica o carro** (`docs/DECISOES.md`, D20): a sessão nasce `PARKED`, com a vaga reservada, e é pagável pelo ticket (ID da sessão) desde a emissão. A foto e a placa são evidência para a auditoria e atalho na cancela de saída; nenhuma regra pode exigir placa lida para o carro pagar ou sair. A saída pelo ticket sempre funciona para um carro `PAID`.
 - **Duas cancelas** (`docs/DECISOES.md`, D15 e D21): pagar não libera a vaga; ela volta quando o carro passa pela cancela de saída (`PAID` → `EXITED`). A transição é um `UPDATE ... WHERE status = 'PAID'`, e só quem mudou a linha incrementa o contador: a vaga sai uma vez só.
-- **Desacoplamento Assíncrono**: entrada e saída **nunca** executam OCR de forma síncrona. A API grava a foto, publica na fila e libera a requisição; a cancela de saída recebe a placa já reconhecida.
+- **Desacoplamento Assíncrono na Entrada**: a cancela de entrada **nunca** executa OCR de forma síncrona — grava a foto, publica no RabbitMQ e libera a requisição na hora. Na cancela de saída (`POST /barrier/exit/photo`), a API consulta o endpoint HTTP interno do worker (`OCR_SERVICE_URL`, porta `:8090`, concorrência limitada) para ler a placa da câmera de saída; se falhar ou não ler, degrada para `422 plate_unreadable` e o motorista usa o ticket de papel.
 - **Topologia do RabbitMQ**: declarada só em `infra/rabbitmq/definitions.json`. API e worker fazem declaração passiva; declarar com outros argumentos causa `PRECONDITION_FAILED`.
 - **Credenciais separadas por serviço**: o DynamoDB aceita `DYNAMODB_ACCESS_KEY_ID`/`SECRET`/`SESSION_TOKEN` (D24), usados só no cliente dele; sem elas vale o par comum. Assim o RustFS e a AWS real convivem.
 - **Auditoria Imutável**: toda alteração de estado registra evento no DynamoDB (`ENTRY`, `OCR_PROCESSING`, `OCR_FAILED`, `POISON_MESSAGE`, `EXIT_PAYMENT`, `EXIT_BARRIER_OPENED`, `PLATE_CORRECTION`, `SESSION_DELETE`).

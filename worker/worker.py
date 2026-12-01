@@ -24,6 +24,7 @@ from config import ConfigError, load_config
 from consumer import RabbitConsumer
 from ocr.clean import normalize as normalize_plate
 from ocr.processor import extract_text
+from ocr_server import start_ocr_server
 from parser import SessionMessage, parse_session_message
 from processor import MAX_ATTEMPTS, MessageProcessor, Outcome
 from storage.audit import AuditError, AuditLogger
@@ -101,7 +102,20 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, consumer.request_stop)
     signal.signal(signal.SIGINT, consumer.request_stop)
 
-    return consumer.run()
+    ocr_server = None
+    if cfg.ocr_http_port > 0:
+        try:
+            ocr_server = start_ocr_server(cfg.ocr_http_port)
+        except OSError as exc:
+            logger.error("failed to start OCR HTTP server on port %d: %s", cfg.ocr_http_port, exc)
+            return 2
+
+    try:
+        return consumer.run()
+    finally:
+        if ocr_server is not None:
+            ocr_server.shutdown()
+            ocr_server.server_close()
 
 
 if __name__ == "__main__":

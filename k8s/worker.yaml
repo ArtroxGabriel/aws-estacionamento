@@ -48,6 +48,9 @@ spec:
           # Imagem local (task k8s:build); a de produção viria de um registry.
           image: estacionamento-worker:latest
           imagePullPolicy: IfNotPresent
+          ports:
+            - name: ocr-http
+              containerPort: 8090
           envFrom:
             - configMapRef:
                 name: app-config
@@ -121,3 +124,20 @@ spec:
         - name: scripts
           configMap:
             name: wait-for-deps
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  namespace: estacionamento
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/part-of: estacionamento
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker
+  ports:
+    - name: ocr-http
+      port: 8090
+      targetPort: ocr-http

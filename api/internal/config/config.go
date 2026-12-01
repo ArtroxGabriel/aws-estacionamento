@@ -24,6 +24,7 @@ type Config struct {
 	RabbitMQQueueName       string
 	DatabaseURL             string
 	RedisURL                string
+	OCRServiceURL           string
 	TotalParkingSpots       int
 	// Tarifa: FixedParkingRate é o preço da 1ª hora; depois da tolerância
 	// grátis, cada hora (ou fração) a mais custa ParkingExtraHourRate.
@@ -61,6 +62,7 @@ func LoadConfig() Config {
 		RabbitMQQueueName:       getEnv("RABBITMQ_QUEUE_NAME", "ocr-processamento-fila"),
 		DatabaseURL:             getEnv("DATABASE_URL", "postgres://app_user:app_password@localhost:5432/estacionamento?sslmode=disable"),
 		RedisURL:                getEnv("REDIS_URL", "localhost:6379"),
+		OCRServiceURL:           os.Getenv("OCR_SERVICE_URL"),
 		TotalParkingSpots:       spots,
 		FixedParkingRate:        rate,
 		ParkingExtraHourRate:    extraRate,

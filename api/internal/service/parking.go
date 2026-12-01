@@ -28,6 +28,7 @@ var (
 	ErrPaymentPending       = errors.New("payment pending: pay at the cashier before leaving")
 	ErrAlreadyExited        = errors.New("the car already left through the exit barrier")
 	ErrPlateNotFound        = errors.New("no car inside with this plate: use the ticket")
+	ErrPlateUnreadable      = errors.New("could not read license plate from photo: use the ticket")
 	ErrInvalidTicket        = errors.New("ticket_id is required")
 )
 
@@ -53,6 +54,7 @@ type ParkingService struct {
 	storage     repository.BlobStorage
 	publisher   repository.EventPublisher
 	audit       repository.AuditLogger
+	recognizer  repository.PlateRecognizer
 	totalSpots  int
 	pricing     Pricing
 }
@@ -78,6 +80,32 @@ func NewParkingService(
 			ExtraHour: cfg.ParkingExtraHourRate,
 		},
 	}
+}
+
+func (s *ParkingService) SetPlateRecognizer(r repository.PlateRecognizer) {
+	s.recognizer = r
+}
+
+// ExitBarrierByPhoto reads the license plate from a photo captured by the exit
+// camera and opens the barrier if a paid session matches. When OCR cannot read
+// the plate (or the OCR service is unavailable), it returns ErrPlateUnreadable
+// so the driver can fall back to the paper ticket.
+func (s *ParkingService) ExitBarrierByPhoto(ctx context.Context, photo io.Reader) (*model.Session, error) {
+	if photo == nil {
+		return nil, ErrInvalidPhoto
+	}
+	if s.recognizer == nil {
+		return nil, ErrPlateUnreadable
+	}
+	plate, err := s.recognizer.RecognizePlate(ctx, photo)
+	if err != nil || plate == "" {
+		return nil, ErrPlateUnreadable
+	}
+	session, err := s.ExitBarrierByPlate(ctx, plate)
+	if errors.Is(err, ErrInvalidPlate) {
+		return nil, ErrPlateUnreadable
+	}
+	return session, err
 }
 
 func (s *ParkingService) GetAvailableSpots(ctx context.Context) (int64, error) {

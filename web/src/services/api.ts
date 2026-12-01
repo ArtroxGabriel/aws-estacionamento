@@ -120,6 +120,14 @@ export function exitByTicket(ticketId: string): Promise<Session> {
   });
 }
 
+// Cancela de saída por foto: envia a imagem para a API ler a placa via OCR e abrir
+// se o carro estiver pago. Se não conseguir ler, retorna 422 com code `plate_unreadable`.
+export function exitByPhoto(photo: File): Promise<Session> {
+  const form = new FormData();
+  form.append("photo", photo);
+  return request<Session>("/barrier/exit/photo", { method: "POST", body: form });
+}
+
 // Foto de entrada da sessão, servida pela API a partir do armazenamento de objetos.
 // É uma URL para <img>/<a>, não uma chamada fetch: 404 se a sessão ou a foto não existir.
 export function sessionPhotoUrl(id: string): string {

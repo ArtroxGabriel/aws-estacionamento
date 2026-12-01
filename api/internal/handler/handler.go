@@ -49,6 +49,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /exits/{id}/pay", h.HandlePayExit)
 	mux.HandleFunc("POST /barrier/exit/ticket", h.HandleExitByTicket)
 	mux.HandleFunc("POST /barrier/exit/plate", h.HandleExitByPlate)
+	mux.HandleFunc("POST /barrier/exit/photo", h.HandleExitByPhoto)
 	mux.HandleFunc("GET /sessions", h.HandleGetSessions)
 	mux.HandleFunc("GET /sessions/{id}/photo", h.HandleGetSessionPhoto)
 	mux.HandleFunc("PATCH /sessions/{id}", h.HandleUpdatePlate)
@@ -170,12 +171,41 @@ func (h *Handler) HandleExitByPlate(w http.ResponseWriter, r *http.Request) {
 	h.writeExitResult(w, session, err)
 }
 
+// HandleExitByPhoto receives a multipart photo from the exit camera, runs OCR,
+// and opens the barrier if the recognized plate belongs to a paid car inside.
+func (h *Handler) HandleExitByPhoto(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeCodedError(w, http.StatusRequestEntityTooLarge, "photo_too_large", "photo too large")
+			return
+		}
+		writeCodedError(w, http.StatusBadRequest, "invalid_body", "invalid multipart form")
+		return
+	}
+
+	file, _, err := r.FormFile("photo")
+	if err != nil {
+		writeCodedError(w, http.StatusBadRequest, "photo_required", "photo is required")
+		return
+	}
+	defer file.Close()
+
+	session, err := h.svc.ExitBarrierByPhoto(r.Context(), file)
+	h.writeExitResult(w, session, err)
+}
+
 func (h *Handler) writeExitResult(w http.ResponseWriter, session any, err error) {
 	switch {
+	case errors.Is(err, service.ErrInvalidPhoto):
+		writeCodedError(w, http.StatusBadRequest, "photo_required", err.Error())
 	case errors.Is(err, service.ErrInvalidTicket):
 		writeCodedError(w, http.StatusBadRequest, "invalid_ticket", err.Error())
 	case errors.Is(err, service.ErrInvalidPlate):
 		writeCodedError(w, http.StatusBadRequest, "invalid_plate", "invalid license plate (expected ABC1D23, ABC1234, AB123CD, ABC123 or ABCD123)")
+	case errors.Is(err, service.ErrPlateUnreadable):
+		writeCodedError(w, http.StatusUnprocessableEntity, "plate_unreadable", err.Error())
 	case errors.Is(err, service.ErrSessionNotFound):
 		writeCodedError(w, http.StatusNotFound, "session_not_found", "ticket not found")
 	case errors.Is(err, service.ErrPlateNotFound):
