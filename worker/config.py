@@ -31,6 +31,7 @@ __all__ = [
 REDACTED = "***REDACTED***"
 
 DEFAULT_QUEUE_NAME = "ocr-processamento-fila"
+DEFAULT_OCR_HTTP_PORT = 8090
 
 # Required environment variables that must be present and non-empty.
 # Static AWS credentials are optional: without them boto3 falls back to its
@@ -76,6 +77,7 @@ class Config:
     dynamodb_access_key_id: str | None = None
     dynamodb_secret_access_key: str | None = None
     dynamodb_session_token: str | None = None
+    ocr_http_port: int = DEFAULT_OCR_HTTP_PORT
 
     @property
     def retry_queue_name(self) -> str:
@@ -180,6 +182,7 @@ def load_config(env: Mapping[str, str]) -> Config:
     dynamodb_access_key = _clean(env.get("DYNAMODB_ACCESS_KEY_ID"))
     dynamodb_secret_key = _clean(env.get("DYNAMODB_SECRET_ACCESS_KEY"))
     dynamodb_session_token = _clean(env.get("DYNAMODB_SESSION_TOKEN"))
+    ocr_http_port_raw = _clean(env.get("OCR_HTTP_PORT"))
 
     values = {
         "AWS_REGION": region,
@@ -214,6 +217,15 @@ def load_config(env: Mapping[str, str]) -> Config:
     if dynamodb_endpoint and not _has_scheme(dynamodb_endpoint, _HTTP_SCHEMES):
         invalid.append("DYNAMODB_ENDPOINT_URL")
 
+    ocr_http_port = DEFAULT_OCR_HTTP_PORT
+    if ocr_http_port_raw:
+        try:
+            ocr_http_port = int(ocr_http_port_raw)
+            if not (0 <= ocr_http_port <= 65535):
+                invalid.append("OCR_HTTP_PORT")
+        except ValueError:
+            invalid.append("OCR_HTTP_PORT")
+
     if missing or invalid:
         raise ConfigError(missing=missing, invalid=invalid)
 
@@ -232,4 +244,5 @@ def load_config(env: Mapping[str, str]) -> Config:
         dynamodb_access_key_id=dynamodb_access_key or None,
         dynamodb_secret_access_key=dynamodb_secret_key or None,
         dynamodb_session_token=dynamodb_session_token or None,
+        ocr_http_port=ocr_http_port,
     )

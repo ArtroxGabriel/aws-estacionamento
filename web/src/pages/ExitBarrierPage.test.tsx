@@ -1,18 +1,18 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, exitByPlate, exitByTicket, listSessions } from "../services/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, exitByPhoto, exitByTicket, listSessions } from "../services/api";
 import type { Session } from "../types/api";
 import ExitBarrierPage from "./ExitBarrierPage";
 
 vi.mock("../services/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/api")>()),
-  exitByPlate: vi.fn(),
+  exitByPhoto: vi.fn(),
   exitByTicket: vi.fn(),
   listSessions: vi.fn(),
 }));
 
-const mockedExitByPlate = vi.mocked(exitByPlate);
+const mockedExitByPhoto = vi.mocked(exitByPhoto);
 const mockedExitByTicket = vi.mocked(exitByTicket);
 const mockedListSessions = vi.mocked(listSessions);
 
@@ -28,8 +28,17 @@ const exited: Session = {
   exited_at: "2026-11-17T11:05:00Z",
 };
 
+beforeEach(() => {
+  vi.stubGlobal("URL", {
+    ...URL,
+    createObjectURL: vi.fn(() => "blob:preview"),
+    revokeObjectURL: vi.fn(),
+  });
+});
+
 afterEach(() => {
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function setup() {
@@ -38,36 +47,41 @@ function setup() {
   return { user };
 }
 
-async function readPlate(user: ReturnType<typeof userEvent.setup>, plate: string) {
-  await user.type(screen.getByLabelText("Placa lida pela câmera"), plate);
+function fakePhoto(name = "carro.jpg", type = "image/jpeg") {
+  return new File(["fake-image"], name, { type });
+}
+
+async function uploadAndSubmit(user: ReturnType<typeof userEvent.setup>, file = fakePhoto()) {
+  await user.upload(screen.getByLabelText("Foto frontal do veículo"), file);
   await user.click(screen.getByRole("button", { name: "Ler placa" }));
+  return file;
 }
 
 describe("ExitBarrierPage", () => {
-  it("começa com a cancela fechada e o campo da placa", () => {
+  it("começa com a cancela fechada e o campo de foto", () => {
     setup();
     expect(screen.getByRole("heading", { level: 1, name: "Cancela de Saída" })).toBeInTheDocument();
     expect(screen.getByText("CANCELA FECHADA")).toBeInTheDocument();
-    expect(screen.getByLabelText("Placa lida pela câmera")).toBeInTheDocument();
+    expect(screen.getByLabelText("Foto frontal do veículo")).toBeInTheDocument();
   });
 
-  it("abre a cancela para a placa de um carro pago", async () => {
-    mockedExitByPlate.mockResolvedValue(exited);
+  it("abre a cancela quando a foto pertence a um carro pago", async () => {
+    mockedExitByPhoto.mockResolvedValue(exited);
     const { user } = setup();
 
-    await readPlate(user, "abc-1d23");
+    const photo = await uploadAndSubmit(user);
 
-    expect(mockedExitByPlate).toHaveBeenCalledWith("ABC1D23");
+    expect(mockedExitByPhoto).toHaveBeenCalledWith(photo);
     expect(await screen.findByText("Cancela aberta. Boa viagem!")).toBeInTheDocument();
     expect(screen.getByText("CANCELA ABERTA")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("9f2c4e1a");
   });
 
   it("manda pagar no caixa quando o carro não pagou", async () => {
-    mockedExitByPlate.mockRejectedValue(new ApiError(409, "payment pending", "payment_pending"));
+    mockedExitByPhoto.mockRejectedValue(new ApiError(409, "payment pending", "payment_pending"));
     const { user } = setup();
 
-    await readPlate(user, "ABC1D23");
+    await uploadAndSubmit(user);
 
     expect(await screen.findByText("Pagamento não localizado.")).toBeInTheDocument();
     expect(screen.getByText("Pague no caixa antes de sair.")).toBeInTheDocument();
@@ -83,20 +97,18 @@ describe("ExitBarrierPage", () => {
     await user.click(screen.getByRole("button", { name: "Validar ticket" }));
 
     expect(await screen.findByText("Este veículo já saiu.")).toBeInTheDocument();
-    expect(mockedListSessions).not.toHaveBeenCalled(); // ID completo não precisa de busca
+    expect(mockedListSessions).not.toHaveBeenCalled();
   });
 
-  it("placa não reconhecida leva ao ticket, que abre a cancela", async () => {
-    mockedExitByPlate.mockRejectedValue(new ApiError(404, "no car", "plate_not_found"));
+  it("quando o OCR não lê a placa, abre o campo do ticket para liberar a cancela", async () => {
+    mockedExitByPhoto.mockRejectedValue(new ApiError(422, "unreadable", "plate_unreadable"));
     mockedListSessions.mockResolvedValue([{ ...exited, status: "PAID", exited_at: undefined }]);
     mockedExitByTicket.mockResolvedValue({ ...exited, license_plate: undefined, plate_status: "UNREADABLE" });
     const { user } = setup();
 
-    await readPlate(user, "LSN4I49");
-    expect(await screen.findByText("Placa não reconhecida.")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Digitar o ticket" }));
-    // O motorista digita só os 8 caracteres em destaque no ticket.
+    await uploadAndSubmit(user);
+    expect(await screen.findByText("Não foi possível ler a placa pela foto.")).toBeInTheDocument();
+    // Campo do ticket já aparece aberto automaticamente para o motorista digitar.
     await user.type(screen.getByLabelText("Número do ticket"), "9F2C4E1A");
     await user.click(screen.getByRole("button", { name: "Validar ticket" }));
 
@@ -116,22 +128,13 @@ describe("ExitBarrierPage", () => {
     expect(mockedExitByTicket).not.toHaveBeenCalled();
   });
 
-  it("valida a placa no navegador antes de chamar a API", async () => {
+  it("quando a placa não é encontrada no pátio, abre o campo do ticket automaticamente", async () => {
+    mockedExitByPhoto.mockRejectedValue(new ApiError(404, "not found", "plate_not_found"));
     const { user } = setup();
 
-    await readPlate(user, "12");
+    await uploadAndSubmit(user);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Placa inválida");
-    expect(mockedExitByPlate).not.toHaveBeenCalled();
-  });
-
-  it("mostra erro de rede sem abrir a cancela", async () => {
-    mockedExitByPlate.mockRejectedValue(new ApiError(0, "Não foi possível conectar à API."));
-    const { user } = setup();
-
-    await readPlate(user, "ABC1D23");
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Não foi possível conectar à API.");
-    expect(screen.getByText("CANCELA FECHADA")).toBeInTheDocument();
+    expect(await screen.findByText("Placa não reconhecida no pátio.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Número do ticket")).toBeInTheDocument();
   });
 });

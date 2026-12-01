@@ -4,7 +4,7 @@
 
 - **Objetivo**: Sistema de Gestão de Vagas de Estacionamento com duas cancelas (entrada e saída), caixa de pagamento, leitura assíncrona de placas por OCR e trilha de auditoria.
 - **Contexto**: Trabalhos Práticos 1 (AWS) e 2 (Docker Compose com alternativas open source) da disciplina de Desenvolvimento de Software para Nuvem (UFC - Profs. Dr. Paulo A. L. Rego e Dr. Fernando Antonio Mota Trinta).
-- **Estágio**: TP2. O sistema inteiro sobe com um `docker compose` (`infra/docker-compose.yaml`). O deploy do TP1 na AWS (`infra/*.tf`, `infra/aws`) ficou como histórico e não funciona com as imagens atuais (a API e o worker não usam mais SQS).
+- **Estágio**: TP2. O sistema inteiro sobe com um `docker compose` (`infra/docker-compose.yaml`). O deploy na AWS (`infra/*.tf`, `infra/aws`, do TP1) também roda o sistema do TP2: o `user_data` sobe um RabbitMQ por instância no lugar do SQS.
 
 ## Mapeamento de Serviços (TP1 → TP2)
 
@@ -47,10 +47,11 @@ Status de uma sessão: `PARKED` (no pátio, não pago) → `PAID` (no pátio, pa
     Opcional: PATCH /sessions/{id} (placa digitada, "MANUAL", auditoria "PLATE_CORRECTION")
 
 [Cancela de saída: /cancela-saida]
-    ├── POST /barrier/exit/plate {"plate"}: só placa READ/MANUAL de carro no pátio, sem OCR na hora
+    ├── POST /barrier/exit/photo (com foto): API consulta o endpoint interno do worker (POST /ocr em :8090) para ler a placa e valida a sessão; se ilegível → 422 (plate_unreadable) e a tela abre o campo do ticket
+    ├── POST /barrier/exit/plate {"plate"}: só placa READ/MANUAL de carro no pátio
     ├── POST /barrier/exit/ticket {"ticket_id"}: funciona com qualquer plate_status
     ├── PAID → "EXITED", exited_at, INCR spots:available, auditoria "EXIT_BARRIER_OPENED" (method plate|ticket)
-    └── Recusas com code: payment_pending (409), already_exited (409), plate_not_found / session_not_found (404)
+    └── Recusas com code: payment_pending (409), already_exited (409), plate_unreadable (422), plate_not_found / session_not_found (404)
 
 [Foto de entrada] ──> GET /sessions/{id}/photo
 [Exclusão] ──> DELETE /sessions/{id} (apaga sessão e foto; INCR se PARKED ou PAID; auditoria "SESSION_DELETE")
@@ -74,6 +75,7 @@ Status de uma sessão: `PARKED` (no pátio, não pago) → `PAID` (no pátio, pa
 ├── worker/                 # Worker assíncrono OCR em Python
 ├── web/                    # Frontend React + Vite
 ├── infra/                  # docker-compose.yaml + rabbitmq/ (TP2); OpenTofu do TP1 (aws/, bootstrap/)
+├── k8s/                    # Manifestos do Kubernetes (bônus do TP2), testados em k3s
 ├── .kiro/specs/            # Especificações (requirements, design, tasks) do worker e da API/cancela
 ├── .github/                # Workflow "Deploy AWS" (OIDC, TP1)
 ├── examples/               # Fotos, vídeo e datasets com gabarito (examples/README.md)
@@ -96,7 +98,8 @@ Status de uma sessão: `PARKED` (no pátio, não pago) → `PAID` (no pátio, pa
   - `task infra:up`: sobe só as dependências (Postgres, Redis, RabbitMQ, RustFS, DynamoDB Local)
   - `task dev:api` / `task dev:worker` / `task dev:web` (Vite em `:5173`, proxy `/api` → `:8080`)
   - `task test:api` / `task test:worker` / `task test:web` / `task lint:web` / `task build:web`
-- **AWS (TP1, histórico)**: `task tf:apply:aws`, `task deploy:aws`, `task tf:destroy:aws` (ver `docs/DEPLOY-AWS.md`). Não funcionam com as imagens do TP2.
+- **Kubernetes (bônus, k3s no Colima)**: `task k8s:k3s:up` (cluster), `task k8s:build` (imagens no Docker do cluster), `task k8s:apply`, `task k8s:status`, `task k8s:forward` (web em `:3000`), `task k8s:logs APP=worker`, `task k8s:delete`, `task k8s:k3s:down`. Detalhes em `k8s/README.md`.
+- **AWS (deploy do TP1, atualizado para o TP2)**: `task tf:apply:aws`, `task deploy:aws`, `task tf:destroy:aws` (ver `docs/DEPLOY-AWS.md`).
 
 ## Environment / Setup
 
@@ -119,7 +122,7 @@ Endpoint vazio = AWS real. `AWS_ENDPOINT_URL`, `SQS_QUEUE_URL`, `OCR_ENGINE` e `
 
 - **O ticket identifica o carro** (`docs/DECISOES.md`, D20): a sessão nasce `PARKED`, com a vaga reservada, e é pagável pelo ticket (ID da sessão) desde a emissão. A foto e a placa são evidência para a auditoria e atalho na cancela de saída; nenhuma regra pode exigir placa lida para o carro pagar ou sair. A saída pelo ticket sempre funciona para um carro `PAID`.
 - **Duas cancelas** (`docs/DECISOES.md`, D15 e D21): pagar não libera a vaga; ela volta quando o carro passa pela cancela de saída (`PAID` → `EXITED`). A transição é um `UPDATE ... WHERE status = 'PAID'`, e só quem mudou a linha incrementa o contador: a vaga sai uma vez só.
-- **Desacoplamento Assíncrono**: entrada e saída **nunca** executam OCR de forma síncrona. A API grava a foto, publica na fila e libera a requisição; a cancela de saída recebe a placa já reconhecida.
+- **Desacoplamento Assíncrono na Entrada**: a cancela de entrada **nunca** executa OCR de forma síncrona — grava a foto, publica no RabbitMQ e libera a requisição na hora. Na cancela de saída (`POST /barrier/exit/photo`), a API consulta o endpoint HTTP interno do worker (`OCR_SERVICE_URL`, porta `:8090`, concorrência limitada) para ler a placa da câmera de saída; se falhar ou não ler, degrada para `422 plate_unreadable` e o motorista usa o ticket de papel.
 - **Topologia do RabbitMQ**: declarada só em `infra/rabbitmq/definitions.json`. API e worker fazem declaração passiva; declarar com outros argumentos causa `PRECONDITION_FAILED`.
 - **Credenciais separadas por serviço**: o DynamoDB aceita `DYNAMODB_ACCESS_KEY_ID`/`SECRET`/`SESSION_TOKEN` (D24), usados só no cliente dele; sem elas vale o par comum. Assim o RustFS e a AWS real convivem.
 - **Auditoria Imutável**: toda alteração de estado registra evento no DynamoDB (`ENTRY`, `OCR_PROCESSING`, `OCR_FAILED`, `POISON_MESSAGE`, `EXIT_PAYMENT`, `EXIT_BARRIER_OPENED`, `PLATE_CORRECTION`, `SESSION_DELETE`).
@@ -134,9 +137,13 @@ Endpoint vazio = AWS real. `AWS_ENDPOINT_URL`, `SQS_QUEUE_URL`, `OCR_ENGINE` e `
 - **Fila do RabbitMQ**: as filas `ocr-processamento-fila`, `-retry` (TTL 30 s) e `-dlq` vêm de `infra/rabbitmq/definitions.json`; o worker sai com código 2 se faltar alguma. Sem o broker, a API continua aceitando entradas e a placa fica `UNREADABLE`.
 - **Healthcheck do RabbitMQ**: usa `check_port_connectivity`. O `ping` fica saudável antes de a porta 5672 aceitar conexões, e API e worker tomavam "connection refused" na subida.
 - **Migrações com dados antigos**: a `000003` converte sessões `PAID` antigas em `EXITED` (pela regra anterior, já tinham saído). O rollback (`down`) faz o caminho inverso; depois dele, apague `spots:available` para a API recalcular.
-- **Deploy do TP1**: o `user_data` do OpenTofu ainda exporta `SQS_QUEUE_URL`/`OCR_ENGINE`. As imagens atuais da API e do worker não processam fotos nesse deploy. Se for usá-lo, `task tf:destroy:aws` ao terminar (créditos da AWS Academy).
+- **Deploy na AWS**: cada instância do ASG roda `rabbitmq:3-alpine` (só na rede do Docker), api, worker e web; a fila do SQS e o `OCR_ENGINE` não são mais usados (a fila e a DLQ do SQS ainda são criadas pelo OpenTofu, sem uso). Use `t3.small` (`-var instance_type=t3.small`): com 1 GiB (`t3.micro`) fica no limite. Cobra enquanto estiver no ar: `task tf:destroy:aws` ao terminar. Num Mac com Colima, se o `docker login` no ECR der timeout, desative o IPv6 da VM (`colima ssh -- sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1`).
 
 ## Changelog
+
+- 2026-11-22: Deploy na AWS validado com as imagens do TP2: o `user_data` sobe um RabbitMQ em container por instância (no lugar do SQS), `infra/aws` ganhou a variável `instance_type`. Fluxo entrada → OCR → pagamento → saída conferido pelo CloudFront, com DynamoDB, S3, RDS e ElastiCache reais; infra derrubada ao final (`docs/evidencias/aws-e2e.txt`).
+
+- 2026-11-22: Bônus Kubernetes (`k8s/`): Deployments, Services `ClusterIP` e `NodePort`, ConfigMaps, Secrets, Jobs de bucket e tabela, testado em k3s (Colima) com o fluxo ponta a ponta; tasks `k8s:*`. Evidências (prints e saídas de `docker compose ps` e `kubectl get`) em `docs/evidencias/`, linkadas no README. Base: tarifa por tempo e DynamoDB real (branch `feat/rustfs-e-tarifa-por-tempo`).
 
 - 2026-11-18: `task up` escolhe sozinho entre DynamoDB real e local conforme `infra/.env`; roteiro da apresentação em `docs/APRESENTACAO.md`. Auditoria pode usar o DynamoDB real do AWS Academy com credenciais próprias (`DYNAMODB_*`, D24), o resto continua local; `infra/.env.aws.example` e `scripts/dynamodb-aws.sh`.
 

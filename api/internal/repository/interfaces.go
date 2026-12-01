@@ -71,3 +71,7 @@ type AuditLogger interface {
 	LogEvent(ctx context.Context, action, entityID string, details map[string]any) error
 	GetRecentLogs(ctx context.Context, limit int) ([]*model.AuditLog, error)
 }
+
+type PlateRecognizer interface {
+	RecognizePlate(ctx context.Context, image io.Reader) (string, error)
+}
