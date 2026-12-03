@@ -19,6 +19,7 @@ Registro histórico e técnico das decisões tomadas no projeto, motivações, a
 | **Motor de OCR** | Amazon Rekognition (AWS) | **Tesseract OCR + OpenCV (Modelo Python 100% Open Source)** | [D19](#d19-retorno-ao-modelo-open-source-em-python-opencv--tesseract-e-descarte-do-amazon-rekognition) |
 | **Implementação da saída** | — | **`EXITED`, `paid_at`, saída por placa ou ticket, vaga liberada uma vez** | [D21](#d21-implementação-das-duas-cancelas) |
 | **API na fila e nos endpoints** | SQS + `AWS_ENDPOINT_URL` único | **Publisher RabbitMQ com confirmação; um endpoint por serviço** | [D22](#d22-api-publicando-no-rabbitmq-e-um-endpoint-por-serviço) |
+| **Saída pela foto** | — | **A API pede a leitura ao worker na hora; o ticket é a alternativa** | [D25](#d25-saída-pela-foto-com-ocr-síncrono-no-worker) |
 
 ---
 
@@ -251,6 +252,8 @@ Registro histórico e técnico das decisões tomadas no projeto, motivações, a
 
 ## D21. Implementação das Duas Cancelas
 
+**Atualizada pela [D25](#d25-saída-pela-foto-com-ocr-síncrono-no-worker):** o item 4 e a alternativa "OCR síncrono na saída" não valem mais.
+
 **Contexto:** A D15 definiu o fluxo de duas cancelas, mas deixou pontos em aberto: o nome da rota de pagamento, como a cancela de saída recebe a placa, o que fazer com placas repetidas, onde guardar a hora do pagamento e o que acontece com as sessões `PAID` já gravadas. As escolhas estão detalhadas em `.kiro/specs/api-rabbitmq-exit-barrier/design.md` (D-A1 a D-A12).
 
 **Decisão:**
@@ -328,3 +331,32 @@ A permanência é `paid_at - entered_at`, calculada quando o caixa cobra. Valore
 **Consequências:** as credenciais do Academy expiram quando o lab reinicia; basta atualizar o `.env` e rodar `docker compose up -d`. O `dynamodb-local` continua subindo mesmo em modo AWS (inofensivo, sem uso).
 
 **Onde:** `api/cmd/api/main.go` (`NewDynamoDBClient`), `api/internal/config/config.go`, `worker/config.py`, `worker/storage/clients.py`, `infra/docker-compose.yaml`, `infra/.env.aws.example`, `scripts/dynamodb-aws.sh`, `Taskfile.yaml` (`up`).
+
+---
+
+## D25. Saída pela Foto, com OCR Síncrono no Worker
+
+**Substitui:** o item 4 da D21 (saída só pela placa em JSON, sem foto e sem OCR) e a alternativa "OCR síncrono na saída", que lá tinha sido descartada.
+
+**Contexto:** pela D21, a câmera da saída era simulada digitando a placa. A cancela de saída passou a receber a foto do carro, como a de entrada, e precisa responder na mesma requisição se abre ou não.
+
+**Decisão:**
+1. **`POST /barrier/exit/photo`** (multipart, campo `photo`, até 10 MiB): a API obtém a placa e aplica a regra da saída por placa (só `READ` ou `MANUAL`, e abre se houver sessão `PAID`).
+2. **O OCR continua no worker:** a API chama `POST /ocr` em `OCR_SERVICE_URL` (`http://worker:8090`). O worker sobe esse servidor HTTP numa thread, ao lado do consumidor da fila, com o mesmo pipeline OpenCV + Tesseract. A porta é interna: o compose não a publica e no Kubernetes o Service é `ClusterIP`.
+3. **Limites:** a API espera no máximo 15 s; o worker faz até 2 leituras de saída ao mesmo tempo e responde `503` a quem não conseguir vez em 5 s.
+4. **Falha na leitura vira `422 plate_unreadable`** (foto ilegível, worker fora do ar, ocupado ou lento) e o totem abre o campo do ticket de papel. Placa lida sem carro correspondente (`404 plate_not_found`) também leva ao ticket. Carro não pago recebe `409 payment_pending`.
+5. **A foto da saída não é guardada** nem passa pela fila. Na auditoria, a abertura aparece como saída pela placa.
+
+As rotas `POST /barrier/exit/plate` e `POST /barrier/exit/ticket` continuam existindo.
+
+**Por quê:**
+- O motorista está parado na cancela esperando a resposta, então a saída não pode depender de um processamento que termina depois.
+- Usar o OCR do worker evita levar Python e Tesseract para a imagem Go e não mistura pedidos de saída com a fila de entrada.
+- A entrada, onde o arquivo chega para ser processado, segue assíncrona pela fila (D13 e D20): o carro entra mesmo com o worker parado.
+
+**Consequências:**
+- A saída por foto depende do worker no ar. Sem ele, o ticket continua funcionando.
+- A cancela demora o tempo do Tesseract, limitado a 15 s.
+- O OCR de saída divide CPU e memória com o consumidor da fila, no mesmo container.
+
+**Onde:** `api/internal/handler/handler.go` (`HandleExitByPhoto`), `api/internal/service/parking.go` (`ExitBarrierByPhoto`), `api/internal/repository/ocr_client.go`, `worker/ocr_server.py`, `web/src/pages/ExitBarrierPage.tsx`, `k8s/worker.yaml`.
